@@ -8,7 +8,7 @@ use std::fs::File;
 use std::io::Read;
 use std::sync::Mutex;
 
-use binder::{BinderFeatures, ExceptionCode, IBinder, Interface, Status, ThreadState};
+use binder::{BinderFeatures, ExceptionCode, Interface, Status, ThreadState};
 use log::{error, info, warn, LevelFilter};
 use org_zeroone_zerolog_daemon::aidl::org::zeroone::zerolog::daemon::IZeroLogDaemon::{
     BnZeroLogDaemon, IZeroLogDaemon,

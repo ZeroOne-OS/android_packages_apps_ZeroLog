@@ -45,6 +45,8 @@ fn check_caller() -> binder::Result<()> {
 }
 
 fn read_dmesg_raw() -> Result<Vec<u8>, std::io::Error> {
+    // SAFETY: SYSLOG_ACTION_SIZE_BUFFER ignores the buffer pointer and length arguments
+    // and only queries the kernel printk ring buffer size.
     let size_ret = unsafe {
         libc::syscall(
             libc::SYS_syslog,
@@ -60,6 +62,9 @@ fn read_dmesg_raw() -> Result<Vec<u8>, std::io::Error> {
     };
 
     let mut buf = vec![0u8; buf_size];
+    // SAFETY: `buf` is a uniquely owned, valid writable allocation of `buf.len()` bytes
+    // (bounded to MAX_DMESG_BUF_BYTES <= i32::MAX), and SYSLOG_ACTION_READ_ALL writes at most
+    // `buf.len()` bytes into it.
     let read_ret = unsafe {
         libc::syscall(
             libc::SYS_syslog,

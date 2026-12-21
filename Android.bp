@@ -1,0 +1,52 @@
+//
+// SPDX-FileCopyrightText: 2026 Fakhri Adi Saputra
+// SPDX-License-Identifier: Apache-2.0
+//
+
+android_app {
+    name: "ZeroLog",
+    certificate: "platform",
+    srcs: ["src/**/*.kt"],
+    resource_dirs: ["res"],
+    platform_apis: true,
+    privileged: true,
+    system_ext_specific: true,
+    dex_preopt: {
+        enabled: false,
+    },
+    required: [
+        "privapp-permissions-zerolog.xml",
+        "default-permissions-zerolog.xml",
+        "zerologd",
+    ],
+    static_libs: [
+        "androidx.activity_activity-compose",
+        "androidx.compose.animation_animation",
+        "androidx.compose.foundation_foundation",
+        "androidx.compose.material3_material3",
+        "androidx.compose.material_material-icons-extended",
+        "androidx.compose.runtime_runtime",
+        "androidx.compose.ui_ui",
+        "androidx.core_core",
+        "androidx.core_core-ktx",
+        "androidx.lifecycle_lifecycle-runtime-compose",
+        "androidx.lifecycle_lifecycle-viewmodel-compose",
+        "kotlinx-coroutines-android",
+        "kotlinx-coroutines-core",
+        "org.zeroone.zerolog.daemon-java",
+    ],
+}
+
+prebuilt_etc {
+    name: "privapp-permissions-zerolog.xml",
+    src: "privapp-permissions-zerolog.xml",
+    sub_dir: "permissions",
+    system_ext_specific: true,
+}
+
+prebuilt_etc {
+    name: "default-permissions-zerolog.xml",
+    src: "default-permissions-zerolog.xml",
+    sub_dir: "default-permissions",
+    system_ext_specific: true,
+}

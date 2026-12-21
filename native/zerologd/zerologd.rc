@@ -1,0 +1,12 @@
+#
+# SPDX-FileCopyrightText: 2026 Fakhri Adi Saputra
+# SPDX-License-Identifier: Apache-2.0
+#
+
+# Privilege-separated read-only kernel log (dmesg) & proc diagnostic helper for ZeroLog.
+# Runs under system UID with CAP_SYSLOG only; not required to boot.
+service zerologd /system_ext/bin/zerologd
+    class main
+    user system
+    group system log readproc
+    capabilities SYSLOG

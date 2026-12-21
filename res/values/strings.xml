@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+     SPDX-FileCopyrightText: 2026 Fakhri Adi Saputra
+     SPDX-License-Identifier: Apache-2.0
+-->
+<resources>
+    <string name="app_name">ZeroLog</string>
+    <string name="settings_summary">Live logcat, kernel dmesg, crashes &amp; system diagnostics</string>
+    <string name="tile_label">ZeroLog</string>
+    <string name="tile_subtitle_idle">Tap to record logs</string>
+    <string name="tile_subtitle_recording">Recording logs…</string>
+    <string name="notif_channel_recording">Log Recording</string>
+    <string name="notif_channel_recording_desc">Status notification while ZeroLog is capturing logs in the background</string>
+    <string name="notif_recording_title">ZeroLog is recording</string>
+    <string name="notif_recording_stop">Stop &amp; Save</string>
+    <string name="notif_saved_title">Log capture saved</string>
+</resources>

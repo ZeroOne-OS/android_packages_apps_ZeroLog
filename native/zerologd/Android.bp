@@ -1,0 +1,45 @@
+//
+// SPDX-FileCopyrightText: 2026 Fakhri Adi Saputra
+// SPDX-License-Identifier: Apache-2.0
+//
+
+// zerologd: privilege-separated read-only kernel log (dmesg) and proc diagnostic daemon.
+// ZeroLog uses it for full boot-to-now dmesg and allowlisted /proc diagnostics, and gracefully
+// falls back to logcat -b kernel if unavailable.
+
+aidl_interface {
+    name: "org.zeroone.zerolog.daemon",
+    unstable: true,
+    local_include_dir: "aidl",
+    srcs: ["aidl/org/zeroone/zerolog/daemon/IZeroLogDaemon.aidl"],
+    backend: {
+        java: {
+            platform_apis: true,
+        },
+        rust: {
+            enabled: true,
+        },
+        cpp: {
+            enabled: false,
+        },
+        ndk: {
+            enabled: false,
+        },
+    },
+}
+
+rust_binary {
+    name: "zerologd",
+    crate_name: "zerologd",
+    srcs: ["src/main.rs"],
+    system_ext_specific: true,
+    init_rc: ["zerologd.rc"],
+    prefer_rlib: true,
+    rustlibs: [
+        "org.zeroone.zerolog.daemon-rust",
+        "libbinder_rs",
+        "liblibc",
+        "liblog_rust",
+        "liblogger",
+    ],
+}

@@ -5,12 +5,18 @@
 -->
 <resources>
     <string name="app_name">ZeroLog</string>
-    <string name="settings_summary">Live logcat, kernel dmesg, crashes &amp; system diagnostics</string>
-    <string name="tile_label">ZeroLog</string>
+    <string name="settings_summary">Live logcat, kernel dmesg, auto-triggers &amp; diagnostics</string>
+    <string name="tile_label">ZeroLog Rec</string>
     <string name="tile_subtitle_idle">Tap to record logs</string>
     <string name="tile_subtitle_recording">Recording logs…</string>
+    <string name="tile_blackbox_label">ZeroLog Dump</string>
+    <string name="tile_blackbox_subtitle_idle">Save recent logs</string>
     <string name="notif_channel_recording">Log Recording</string>
     <string name="notif_channel_recording_desc">Status notification while ZeroLog is capturing logs in the background</string>
+    <string name="notif_channel_automation">ZeroLog Guard &amp; Blackbox</string>
+    <string name="notif_channel_automation_desc">Background rolling buffer and event-triggered auto-capture status</string>
+    <string name="notif_channel_alerts">Auto-Capture Alerts</string>
+    <string name="notif_channel_alerts_desc">Notifications when a crash, thermal spike, or blackbox dump is saved</string>
     <string name="notif_recording_title">ZeroLog is recording</string>
     <string name="notif_recording_stop">Stop &amp; Save</string>
     <string name="notif_saved_title">Log capture saved</string>

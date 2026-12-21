@@ -9,6 +9,7 @@ import android.app.ActivityManager
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ApplicationInfo
 import android.net.Uri
 import android.os.Build
 import android.os.DropBoxManager
@@ -349,6 +350,24 @@ object SystemDiagnosticsRepository {
         }.sortedBy { it.label.lowercase() }
     }
 
+    suspend fun loadInstalledApps(context: Context): List<InstalledAppItem> = withContext(Dispatchers.IO) {
+        val pm = context.packageManager
+        runCatching {
+            pm.getInstalledApplications(0)
+                .filter { it.packageName != context.packageName }
+                .map { ai ->
+                    val isSys = (ai.flags and ApplicationInfo.FLAG_SYSTEM) != 0
+                    val label = runCatching { pm.getApplicationLabel(ai).toString() }.getOrDefault(ai.packageName)
+                    InstalledAppItem(
+                        packageName = ai.packageName,
+                        label = label,
+                        isSystem = isSys,
+                    )
+                }
+                .sortedWith(compareBy<InstalledAppItem> { it.isSystem }.thenBy { it.label.lowercase() })
+        }.getOrDefault(emptyList())
+    }
+
     fun getExportsDir(context: Context): File =
         File(context.filesDir, EXPORTS_DIR).apply { mkdirs() }
 
@@ -376,21 +395,28 @@ object SystemDiagnosticsRepository {
         context: Context,
         prefix: String,
         content: String,
+        scrubPrivateData: Boolean = false,
+        extension: String = "txt",
     ): File = withContext(Dispatchers.IO) {
         val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
         val device = Build.DEVICE.replace(Regex("[^a-zA-Z0-9_-]"), "_")
-        val fileName = "${prefix}_${device}_${stamp}.txt"
+        val fileName = "${prefix}_${device}_${stamp}.$extension"
         val file = File(getExportsDir(context), fileName)
-        file.writeText(content, Charsets.UTF_8)
+        val payload = if (scrubPrivateData) LogPrivacyScrubber.scrub(content) else content
+        file.writeText(payload, Charsets.UTF_8)
         mirrorToDownloads(context, file, "text/plain")
         file
     }
 
     /**
      * Generates a comprehensive developer diagnostic ZIP containing device info, logcat,
-     * kernel logcat, full dmesg, extracted SELinux AVC denials, getprop, and recent crashes.
+     * kernel logcat, full dmesg, extracted SELinux AVC denials, generated audit2allow rules,
+     * getprop, and recent crashes.
      */
-    suspend fun exportDebugBundle(context: Context): File = withContext(Dispatchers.IO) {
+    suspend fun exportDebugBundle(
+        context: Context,
+        scrubPrivateData: Boolean = false,
+    ): File = withContext(Dispatchers.IO) {
         val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
         val device = Build.DEVICE.replace(Regex("[^a-zA-Z0-9_-]"), "_")
         val fileName = "zerolog_bundle_${device}_${stamp}.zip"
@@ -407,19 +433,22 @@ object SystemDiagnosticsRepository {
         val propsRaw = runCommandCapture(listOf("/system/bin/getprop"), timeoutSec = 5, maxBytes = 2 * 1024 * 1024)
         val dropbox = loadDropboxEntries(context, maxEntries = 20)
 
+        val avcSequence = (dmesgLines.asSequence().map { it.raw } +
+            logcatKernel.lineSequence() +
+            logcatAll.lineSequence())
+            .filter { it.contains("avc: denied", ignoreCase = true) || it.contains("avc:  denied", ignoreCase = true) }
+            .distinct()
+            .toList()
         val avcLines = buildString {
-            appendLine("# SELinux AVC Denials extracted from dmesg & logcat")
-            (dmesgLines.asSequence().map { it.raw } +
-                logcatKernel.lineSequence() +
-                logcatAll.lineSequence())
-                .filter { it.contains("avc: denied", ignoreCase = true) || it.contains("avc:  denied", ignoreCase = true) }
-                .distinct()
-                .forEach { appendLine(it) }
+            appendLine("# SELinux AVC Denials extracted from dmesg & logcat (${avcSequence.size} lines)")
+            avcSequence.forEach { appendLine(it) }
         }
+        val audit2Allow = SelinuxAudit2Allow.generate(avcSequence.asSequence()).formattedText
 
         val deviceSummary = buildString {
             appendLine("ZeroLog Diagnostic Bundle")
             appendLine("Captured: ${formatTimestamp(System.currentTimeMillis())}")
+            appendLine("Privacy Scrubbed: $scrubPrivateData")
             appendLine("Device: ${Build.MANUFACTURER} ${Build.MODEL} (${Build.DEVICE})")
             appendLine("Build: ${Build.DISPLAY} (${Build.FINGERPRINT})")
             appendLine("Android: ${Build.VERSION.RELEASE} (SDK ${Build.VERSION.SDK_INT})")
@@ -462,8 +491,9 @@ object SystemDiagnosticsRepository {
 
         ZipOutputStream(FileOutputStream(outFile)).use { zip ->
             fun putText(name: String, text: String) {
+                val payload = if (scrubPrivateData) LogPrivacyScrubber.scrub(text) else text
                 zip.putNextEntry(ZipEntry(name))
-                zip.write(text.toByteArray(Charsets.UTF_8))
+                zip.write(payload.toByteArray(Charsets.UTF_8))
                 zip.closeEntry()
             }
             putText("device_info.txt", deviceSummary)
@@ -471,8 +501,63 @@ object SystemDiagnosticsRepository {
             putText("logcat_all.txt", logcatAll)
             putText("logcat_kernel.txt", logcatKernel)
             putText("avc_denials.txt", avcLines)
+            putText("audit2allow_rules.te", audit2Allow)
             putText("getprop.txt", propsRaw)
             putText("recent_crashes_dropbox.txt", crashesSummary)
+        }
+
+        mirrorToDownloads(context, outFile, "application/zip")
+        outFile
+    }
+
+    /**
+     * One-tap diagnostic preset snapshot: captures logcat for the preset's buffers,
+     * full dmesg, and live Binder dumpsys output for every service in the preset.
+     */
+    suspend fun exportPresetBundle(
+        context: Context,
+        preset: DiagnosticPreset,
+        scrubPrivateData: Boolean = false,
+    ): File = withContext(Dispatchers.IO) {
+        val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
+        val device = Build.DEVICE.replace(Regex("[^a-zA-Z0-9_-]"), "_")
+        val fileName = "zerolog_${preset.id}_${device}_${stamp}.zip"
+        val outFile = File(getExportsDir(context), fileName)
+
+        val logcatRaw = dumpLogcatOnce(preset.buffers, tailLines = 12000)
+        val (dmesgLines, _) = loadDmesgSnapshot()
+        val dmesgRaw = dmesgLines.joinToString("\n") { it.raw }
+        val dumps = preset.dumpsysServices.associateWith { svc -> runDumpsys(svc) }
+
+        ZipOutputStream(FileOutputStream(outFile)).use { zip ->
+            fun putText(name: String, text: String) {
+                val payload = if (scrubPrivateData) LogPrivacyScrubber.scrub(text) else text
+                zip.putNextEntry(ZipEntry(name))
+                zip.write(payload.toByteArray(Charsets.UTF_8))
+                zip.closeEntry()
+            }
+            putText(
+                "preset_info.txt",
+                "Preset: ${preset.title} (${preset.subtitle})\n" +
+                    "Device: ${Build.MODEL} (${Build.DEVICE})\n" +
+                    "Captured: ${formatTimestamp(System.currentTimeMillis())}\n" +
+                    "Buffers: ${preset.buffers.joinToString { it.cliName }}\n" +
+                    "Services: ${preset.dumpsysServices.joinToString()}\n" +
+                    "Privacy Scrubbed: $scrubPrivateData\n",
+            )
+            putText("logcat.txt", logcatRaw)
+            putText("dmesg.txt", dmesgRaw)
+            if (preset.avcOnly) {
+                val avc = (dmesgLines.asSequence().map { it.raw } + logcatRaw.lineSequence())
+                    .filter { it.contains("avc:", ignoreCase = true) && it.contains("denied", ignoreCase = true) }
+                    .distinct()
+                    .toList()
+                putText("audit2allow_rules.te", SelinuxAudit2Allow.generate(avc.asSequence()).formattedText)
+            }
+            dumps.forEach { (svc, out) ->
+                val safe = svc.replace(Regex("[^a-zA-Z0-9_-]"), "_")
+                putText("dumpsys_$safe.txt", out)
+            }
         }
 
         mirrorToDownloads(context, outFile, "application/zip")

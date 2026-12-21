@@ -23,8 +23,11 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import org.zeroone.zerolog.data.AutomationConfig
+import org.zeroone.zerolog.data.DiagnosticPreset
 import org.zeroone.zerolog.data.DropboxCategory
 import org.zeroone.zerolog.data.DropboxRecord
+import org.zeroone.zerolog.data.InstalledAppItem
 import org.zeroone.zerolog.data.KernelInfo
 import org.zeroone.zerolog.data.KernelLogLine
 import org.zeroone.zerolog.data.LogBuffer
@@ -32,9 +35,13 @@ import org.zeroone.zerolog.data.LogEntry
 import org.zeroone.zerolog.data.LogLevel
 import org.zeroone.zerolog.data.RunningAppFilter
 import org.zeroone.zerolog.data.SavedCaptureFile
+import org.zeroone.zerolog.data.SelinuxAudit2Allow
 import org.zeroone.zerolog.data.SysPropEntry
 import org.zeroone.zerolog.data.SystemDiagnosticsRepository
+import org.zeroone.zerolog.data.ZeroLogPrefs
+import org.zeroone.zerolog.service.FloatingTriggerController
 import org.zeroone.zerolog.service.LogRecorderService
+import org.zeroone.zerolog.service.ZeroLogAutomationService
 
 enum class KernelFilterMode(val label: String) {
     ALL("All"),
@@ -56,6 +63,9 @@ data class LogcatUiState(
     val caseSensitive: Boolean = false,
     val avcOnly: Boolean = false,
     val excludedTags: Set<String> = emptySet(),
+    val pinnedIds: Set<Long> = emptySet(),
+    val pinnedOnly: Boolean = false,
+    val activePresetId: String? = null,
     val selectedApp: RunningAppFilter? = null,
     val runningApps: List<RunningAppFilter> = emptyList(),
     val isPaused: Boolean = false,
@@ -93,6 +103,8 @@ data class SystemUiState(
     val propsSearch: String = "",
     val savedExports: List<SavedCaptureFile> = emptyList(),
     val exportingBundle: Boolean = false,
+    val exportingPresetId: String? = null,
+    val installedApps: List<InstalledAppItem> = emptyList(),
 )
 
 sealed interface UiEvent {
@@ -133,7 +145,12 @@ class ZeroLogViewModel(application: Application) : AndroidViewModel(application)
     private val _system = MutableStateFlow(SystemUiState())
     val system: StateFlow<SystemUiState> = _system.asStateFlow()
 
+    private val _automationConfig = MutableStateFlow(ZeroLogPrefs.load(application))
+    val automationConfig: StateFlow<AutomationConfig> = _automationConfig.asStateFlow()
+
     val recordingStatus = LogRecorderService.status
+    val automationRuntime = ZeroLogAutomationService.runtimeStatus
+    val floatingOverlayVisible = FloatingTriggerController.isVisible
 
     private val _events = MutableSharedFlow<UiEvent>(extraBufferCapacity = 16)
     val events: SharedFlow<UiEvent> = _events.asSharedFlow()
@@ -147,6 +164,9 @@ class ZeroLogViewModel(application: Application) : AndroidViewModel(application)
         startRingFlusher()
         refreshRunningApps()
         refreshSavedExports()
+        if (_automationConfig.value.anyBackgroundAutomationEnabled) {
+            ZeroLogAutomationService.sync(application)
+        }
     }
 
     // ---- Logcat Stream & Filters ----
@@ -198,7 +218,7 @@ class ZeroLogViewModel(application: Application) : AndroidViewModel(application)
             ringBuffer.clear()
             ringDirty = false
         }
-        _logcat.update { it.copy(selectedBuffers = next, entries = emptyList()) }
+        _logcat.update { it.copy(selectedBuffers = next, entries = emptyList(), activePresetId = null) }
         startLogcatStream()
     }
 
@@ -207,8 +227,49 @@ class ZeroLogViewModel(application: Application) : AndroidViewModel(application)
             ringBuffer.clear()
             ringDirty = false
         }
-        _logcat.update { it.copy(selectedBuffers = LogBuffer.entries.toSet(), entries = emptyList()) }
+        _logcat.update {
+            it.copy(
+                selectedBuffers = LogBuffer.entries.toSet(),
+                entries = emptyList(),
+                activePresetId = null,
+            )
+        }
         startLogcatStream()
+    }
+
+    fun applyDiagnosticPreset(preset: DiagnosticPreset) {
+        val current = _logcat.value
+        if (current.activePresetId == preset.id) {
+            // Tap active preset again to clear preset filter
+            _logcat.update {
+                it.copy(
+                    activePresetId = null,
+                    searchQuery = "",
+                    useRegex = false,
+                    avcOnly = false,
+                )
+            }
+            return
+        }
+        val buffersChanged = current.selectedBuffers != preset.buffers
+        if (buffersChanged) {
+            synchronized(ringLock) {
+                ringBuffer.clear()
+                ringDirty = false
+            }
+        }
+        _logcat.update {
+            it.copy(
+                selectedBuffers = preset.buffers,
+                entries = if (buffersChanged) emptyList() else it.entries,
+                searchQuery = preset.regexFilter,
+                useRegex = preset.regexFilter.isNotEmpty(),
+                avcOnly = preset.avcOnly,
+                activePresetId = preset.id,
+            )
+        }
+        if (buffersChanged) startLogcatStream()
+        _events.tryEmit(UiEvent.Toast("Applied ${preset.title} preset"))
     }
 
     fun setMinLevel(level: LogLevel) {
@@ -216,7 +277,7 @@ class ZeroLogViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun setSearchQuery(query: String) {
-        _logcat.update { it.copy(searchQuery = query) }
+        _logcat.update { it.copy(searchQuery = query, activePresetId = null) }
     }
 
     fun toggleRegex() {
@@ -228,13 +289,17 @@ class ZeroLogViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun toggleAvcOnly() {
-        _logcat.update { it.copy(avcOnly = !it.avcOnly) }
+        _logcat.update { it.copy(avcOnly = !it.avcOnly, activePresetId = null) }
     }
 
     fun togglePause() {
         val nextPaused = !_logcat.value.isPaused
         pausedFlag = nextPaused
         _logcat.update { it.copy(isPaused = nextPaused) }
+    }
+
+    fun setAutoScroll(enabled: Boolean) {
+        _logcat.update { it.copy(autoScroll = enabled) }
     }
 
     fun toggleAutoScroll() {
@@ -245,16 +310,44 @@ class ZeroLogViewModel(application: Application) : AndroidViewModel(application)
         _logcat.update { it.copy(compactMode = !it.compactMode) }
     }
 
+    fun togglePinEntry(id: Long) {
+        _logcat.update { state ->
+            val next = if (id in state.pinnedIds) state.pinnedIds - id else state.pinnedIds + id
+            state.copy(
+                pinnedIds = next,
+                pinnedOnly = if (next.isEmpty()) false else state.pinnedOnly,
+            )
+        }
+    }
+
+    fun togglePinnedOnly() {
+        _logcat.update { it.copy(pinnedOnly = !it.pinnedOnly) }
+    }
+
+    fun clearPins() {
+        _logcat.update { it.copy(pinnedIds = emptySet(), pinnedOnly = false) }
+    }
+
+    fun copyAllPinned() {
+        val state = _logcat.value
+        val pinnedText = state.entries
+            .filter { it.id in state.pinnedIds }
+            .joinToString("\n") { it.raw }
+        if (pinnedText.isNotEmpty()) {
+            copyText("${state.pinnedIds.size} pinned lines", pinnedText)
+        }
+    }
+
     fun setSelectedApp(app: RunningAppFilter?) {
         _logcat.update { it.copy(selectedApp = app) }
     }
 
     fun filterByTag(tag: String) {
-        _logcat.update { it.copy(searchQuery = tag, avcOnly = false) }
+        _logcat.update { it.copy(searchQuery = tag, useRegex = false, avcOnly = false, activePresetId = null) }
     }
 
     fun filterByPid(pid: String) {
-        _logcat.update { it.copy(searchQuery = pid, avcOnly = false) }
+        _logcat.update { it.copy(searchQuery = pid, useRegex = false, avcOnly = false, activePresetId = null) }
     }
 
     fun excludeTag(tag: String) {
@@ -271,7 +364,7 @@ class ZeroLogViewModel(application: Application) : AndroidViewModel(application)
             ringBuffer.clear()
             ringDirty = false
         }
-        _logcat.update { it.copy(entries = emptyList()) }
+        _logcat.update { it.copy(entries = emptyList(), pinnedIds = emptySet(), pinnedOnly = false) }
     }
 
     fun clearLogdRingBuffer() {
@@ -294,6 +387,7 @@ class ZeroLogViewModel(application: Application) : AndroidViewModel(application)
         val ctx = getApplication<Application>()
         if (recordingStatus.value.isRecording) {
             LogRecorderService.stop(ctx)
+            FloatingTriggerController.refreshRecBadge()
             viewModelScope.launch {
                 delay(600)
                 refreshSavedExports()
@@ -301,17 +395,29 @@ class ZeroLogViewModel(application: Application) : AndroidViewModel(application)
         } else {
             val bufs = _logcat.value.selectedBuffers.map { it.cliName }
             LogRecorderService.start(ctx, bufs)
+            FloatingTriggerController.refreshRecBadge()
             _events.tryEmit(UiEvent.Toast("Recording logs in background"))
         }
     }
 
+    fun dropMarker(note: String = "") {
+        val n = LogRecorderService.dropMarker(note)
+        _events.tryEmit(UiEvent.Toast("Dropped Marker #$n in logcat"))
+    }
+
+    fun toggleFloatingOverlay() {
+        FloatingTriggerController.toggle(getApplication())
+    }
+
     fun exportFilteredLogcat(filtered: List<LogEntry>, shareAfter: Boolean = false) {
         viewModelScope.launch {
+            val scrub = _automationConfig.value.privacyScrubEnabled
             val content = filtered.joinToString("\n") { it.raw }
             val file = SystemDiagnosticsRepository.saveTextExport(
-                getApplication(),
-                "zerolog_logcat",
-                content,
+                context = getApplication(),
+                prefix = "zerolog_logcat",
+                content = content,
+                scrubPrivateData = scrub,
             )
             refreshSavedExports()
             _events.tryEmit(UiEvent.Toast("Saved ${file.name} to Downloads/ZeroLog"))
@@ -319,7 +425,7 @@ class ZeroLogViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    // ---- Kernel / dmesg ----
+    // ---- Kernel / dmesg + SELinux audit2allow ----
 
     fun ensureKernelLoaded() {
         if (!kernelLoadedOnce) {
@@ -377,13 +483,36 @@ class ZeroLogViewModel(application: Application) : AndroidViewModel(application)
         _kernel.update { it.copy(searchQuery = query) }
     }
 
+    fun buildAudit2Allow(): SelinuxAudit2Allow.Audit2AllowResult {
+        val combined = _kernel.value.lines.asSequence().map { it.raw } +
+            _logcat.value.entries.asSequence().map { it.raw }
+        return SelinuxAudit2Allow.generate(combined)
+    }
+
+    fun exportAudit2Allow(rulesText: String, shareAfter: Boolean = false) {
+        viewModelScope.launch {
+            val file = SystemDiagnosticsRepository.saveTextExport(
+                context = getApplication(),
+                prefix = "zerolog_audit2allow",
+                content = rulesText,
+                scrubPrivateData = false,
+                extension = "te",
+            )
+            refreshSavedExports()
+            _events.tryEmit(UiEvent.Toast("Saved ${file.name}"))
+            if (shareAfter) _events.tryEmit(UiEvent.ShareFile(file))
+        }
+    }
+
     fun exportKernelDmesg(filtered: List<KernelLogLine>, shareAfter: Boolean = false) {
         viewModelScope.launch {
+            val scrub = _automationConfig.value.privacyScrubEnabled
             val content = filtered.joinToString("\n") { it.raw }
             val file = SystemDiagnosticsRepository.saveTextExport(
-                getApplication(),
-                "zerolog_dmesg",
-                content,
+                context = getApplication(),
+                prefix = "zerolog_dmesg",
+                content = content,
+                scrubPrivateData = scrub,
             )
             refreshSavedExports()
             _events.tryEmit(UiEvent.Toast("Saved ${file.name} to Downloads/ZeroLog"))
@@ -418,11 +547,13 @@ class ZeroLogViewModel(application: Application) : AndroidViewModel(application)
 
     fun exportDropboxRecord(record: DropboxRecord, shareAfter: Boolean = false) {
         viewModelScope.launch {
+            val scrub = _automationConfig.value.privacyScrubEnabled
             val safeTag = record.tag.replace(Regex("[^a-zA-Z0-9_-]"), "_")
             val file = SystemDiagnosticsRepository.saveTextExport(
-                getApplication(),
-                "zerolog_$safeTag",
-                record.fullText,
+                context = getApplication(),
+                prefix = "zerolog_$safeTag",
+                content = record.fullText,
+                scrubPrivateData = scrub,
             )
             refreshSavedExports()
             _events.tryEmit(UiEvent.Toast("Saved ${file.name}"))
@@ -430,7 +561,63 @@ class ZeroLogViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    // ---- System (dumpsys / getprop / Bundle export) ----
+    // ---- Automation, Blackbox, Triggers & Privacy Scrubber ----
+
+    private fun updateAutomation(transform: (AutomationConfig) -> AutomationConfig) {
+        val ctx = getApplication<Application>()
+        val updated = transform(_automationConfig.value)
+        _automationConfig.value = updated
+        ZeroLogPrefs.save(ctx, updated)
+        ZeroLogAutomationService.sync(ctx)
+    }
+
+    fun setBlackboxEnabled(enabled: Boolean) = updateAutomation { it.copy(blackboxEnabled = enabled) }
+
+    fun setBlackboxWindowSec(seconds: Int) = updateAutomation { it.copy(blackboxWindowSec = seconds) }
+
+    fun setCrashWatcherEnabled(enabled: Boolean) = updateAutomation { it.copy(crashWatcherEnabled = enabled) }
+
+    fun setCallTriggerEnabled(enabled: Boolean) = updateAutomation { it.copy(callTriggerEnabled = enabled) }
+
+    fun setAppTriggerEnabled(enabled: Boolean) = updateAutomation { it.copy(appTriggerEnabled = enabled) }
+
+    fun toggleAppTriggerPackage(packageName: String) = updateAutomation { cfg ->
+        val next = if (packageName in cfg.appTriggerPackages) {
+            cfg.appTriggerPackages - packageName
+        } else {
+            cfg.appTriggerPackages + packageName
+        }
+        cfg.copy(appTriggerPackages = next)
+    }
+
+    fun setPowerThermalTriggerEnabled(enabled: Boolean) =
+        updateAutomation { it.copy(powerThermalTriggerEnabled = enabled) }
+
+    fun setPrivacyScrubEnabled(enabled: Boolean) {
+        val ctx = getApplication<Application>()
+        val updated = _automationConfig.value.copy(privacyScrubEnabled = enabled)
+        _automationConfig.value = updated
+        ZeroLogPrefs.save(ctx, updated)
+    }
+
+    fun dumpBlackboxNow() {
+        ZeroLogAutomationService.dumpBlackboxNow(getApplication())
+        _events.tryEmit(UiEvent.Toast("Saving last ${_automationConfig.value.blackboxWindowSec}s + dmesg…"))
+        viewModelScope.launch {
+            delay(1200)
+            refreshSavedExports()
+        }
+    }
+
+    fun loadInstalledAppsIfNeeded() {
+        if (_system.value.installedApps.isNotEmpty()) return
+        viewModelScope.launch {
+            val apps = SystemDiagnosticsRepository.loadInstalledApps(getApplication())
+            _system.update { it.copy(installedApps = apps) }
+        }
+    }
+
+    // ---- System (dumpsys / getprop / Bundle & Preset Exports) ----
 
     fun ensureSystemLoaded() {
         if (!systemLoadedOnce) {
@@ -467,12 +654,14 @@ class ZeroLogViewModel(application: Application) : AndroidViewModel(application)
     fun exportDumpsysOutput(shareAfter: Boolean = false) {
         val output = _system.value.dumpsysOutput
         if (output.isBlank()) return
+        val scrub = _automationConfig.value.privacyScrubEnabled
         val svc = _system.value.selectedService.replace(Regex("[^a-zA-Z0-9_-]"), "_")
         viewModelScope.launch {
             val file = SystemDiagnosticsRepository.saveTextExport(
-                getApplication(),
-                "zerolog_dumpsys_$svc",
-                output,
+                context = getApplication(),
+                prefix = "zerolog_dumpsys_$svc",
+                content = output,
+                scrubPrivateData = scrub,
             )
             refreshSavedExports()
             _events.tryEmit(UiEvent.Toast("Saved ${file.name}"))
@@ -501,10 +690,11 @@ class ZeroLogViewModel(application: Application) : AndroidViewModel(application)
 
     fun generateDebugBundle(shareAfter: Boolean = true) {
         if (_system.value.exportingBundle) return
+        val scrub = _automationConfig.value.privacyScrubEnabled
         viewModelScope.launch {
             _system.update { it.copy(exportingBundle = true) }
             runCatching {
-                SystemDiagnosticsRepository.exportDebugBundle(getApplication())
+                SystemDiagnosticsRepository.exportDebugBundle(getApplication(), scrubPrivateData = scrub)
             }.onSuccess { zip ->
                 refreshSavedExports()
                 _events.tryEmit(UiEvent.Toast("Bundle saved: ${zip.name}"))
@@ -513,6 +703,24 @@ class ZeroLogViewModel(application: Application) : AndroidViewModel(application)
                 _events.tryEmit(UiEvent.Toast("Bundle failed: ${err.message}"))
             }
             _system.update { it.copy(exportingBundle = false) }
+        }
+    }
+
+    fun exportPresetBundle(preset: DiagnosticPreset, shareAfter: Boolean = true) {
+        if (_system.value.exportingPresetId != null) return
+        val scrub = _automationConfig.value.privacyScrubEnabled
+        viewModelScope.launch {
+            _system.update { it.copy(exportingPresetId = preset.id) }
+            runCatching {
+                SystemDiagnosticsRepository.exportPresetBundle(getApplication(), preset, scrubPrivateData = scrub)
+            }.onSuccess { zip ->
+                refreshSavedExports()
+                _events.tryEmit(UiEvent.Toast("Saved ${preset.title} ZIP"))
+                if (shareAfter) _events.tryEmit(UiEvent.ShareFile(zip))
+            }.onFailure { err ->
+                _events.tryEmit(UiEvent.Toast("Preset export failed: ${err.message}"))
+            }
+            _system.update { it.copy(exportingPresetId = null) }
         }
     }
 

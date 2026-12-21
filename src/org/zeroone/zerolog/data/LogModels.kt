@@ -134,6 +134,70 @@ data class SavedCaptureFile(
     val lastModifiedMs: Long,
 )
 
+@Immutable
+data class InstalledAppItem(
+    val packageName: String,
+    val label: String,
+    val isSystem: Boolean,
+)
+
+@Immutable
+data class DiagnosticPreset(
+    val id: String,
+    val title: String,
+    val subtitle: String,
+    val buffers: Set<LogBuffer>,
+    val regexFilter: String,
+    val avcOnly: Boolean = false,
+    val dumpsysServices: List<String>,
+)
+
+object DiagnosticPresets {
+    val ALL: List<DiagnosticPreset> = listOf(
+        DiagnosticPreset(
+            id = "audio_call",
+            title = "Audio & Call",
+            subtitle = "PAL/AGM, AudioFlinger, VoIP & Telecom",
+            buffers = setOf(LogBuffer.MAIN, LogBuffer.SYSTEM, LogBuffer.KERNEL, LogBuffer.RADIO),
+            regexFilter = "(audio|pal|agm|adsp|voip|telecom|telephony|snd|media\\.audio|a2dp|bt_)",
+            dumpsysServices = listOf("audio", "media.audio_flinger", "telecom"),
+        ),
+        DiagnosticPreset(
+            id = "display_blur",
+            title = "Display & 120Hz",
+            subtitle = "SurfaceFlinger, blur, VSync & DRM/SDE",
+            buffers = setOf(LogBuffer.MAIN, LogBuffer.SYSTEM, LogBuffer.KERNEL),
+            regexFilter = "(SurfaceFlinger|DisplayManager|WindowManager|RenderEngine|Kawase|VSync|drm|sde|msm_drm)",
+            dumpsysServices = listOf("SurfaceFlinger", "display", "window"),
+        ),
+        DiagnosticPreset(
+            id = "battery_drain",
+            title = "Battery & Idle",
+            subtitle = "WakeLocks, suspend, Doze & JobScheduler",
+            buffers = setOf(LogBuffer.MAIN, LogBuffer.SYSTEM, LogBuffer.KERNEL),
+            regexFilter = "(Battery|PowerManager|WakeLock|JobScheduler|AlarmManager|suspend|wakeup|pm_wakeup|Doze)",
+            dumpsysServices = listOf("battery", "power", "jobscheduler", "alarm"),
+        ),
+        DiagnosticPreset(
+            id = "network_ril",
+            title = "RIL & Network",
+            subtitle = "Modem, IMS, Wi-Fi, DNS & Connectivity",
+            buffers = setOf(LogBuffer.RADIO, LogBuffer.MAIN, LogBuffer.SYSTEM, LogBuffer.KERNEL),
+            regexFilter = "(RIL|Telephony|Ims|Connectivity|Wifi|DnsResolver|Netd|qcril|wlan)",
+            dumpsysServices = listOf("connectivity", "wifi", "telephony.registry"),
+        ),
+        DiagnosticPreset(
+            id = "selinux_avc",
+            title = "SELinux AVC",
+            subtitle = "All avc: denied across kernel & logcat",
+            buffers = setOf(LogBuffer.MAIN, LogBuffer.SYSTEM, LogBuffer.KERNEL),
+            regexFilter = "",
+            avcOnly = true,
+            dumpsysServices = listOf("package"),
+        ),
+    )
+}
+
 object LogParsers {
     // threadtime,uid: "12-21 15:40:12.345  1000  1234  5678 I ActivityManager: message"
     // threadtime:     "12-21 15:40:12.345  1234  5678 I ActivityManager: message"

@@ -30,12 +30,18 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Apps
+import androidx.compose.material.icons.rounded.Bookmark
+import androidx.compose.material.icons.rounded.BookmarkBorder
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.FiberManualRecord
 import androidx.compose.material.icons.rounded.FilterAlt
+import androidx.compose.material.icons.rounded.Flag
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PictureInPictureAlt
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.SaveAlt
 import androidx.compose.material.icons.rounded.Search
@@ -57,21 +63,28 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.launch
+import org.zeroone.zerolog.data.DiagnosticPresets
 import org.zeroone.zerolog.data.LogBuffer
 import org.zeroone.zerolog.data.LogEntry
 import org.zeroone.zerolog.data.LogLevel
@@ -86,11 +99,14 @@ import org.zeroone.zerolog.ui.theme.logLevelColor
 fun LogcatScreen(viewModel: ZeroLogViewModel) {
     val state by viewModel.logcat.collectAsStateWithLifecycle()
     val recStatus by viewModel.recordingStatus.collectAsStateWithLifecycle()
+    val overlayVisible by viewModel.floatingOverlayVisible.collectAsStateWithLifecycle()
     val serene = SereneTheme.palette
+    val scope = rememberCoroutineScope()
 
     var inspectedEntry by remember { mutableStateOf<LogEntry?>(null) }
     var showAppPicker by remember { mutableStateOf(false) }
     var showClearDialog by remember { mutableStateOf(false) }
+    var errorCursor by remember { mutableIntStateOf(-1) }
 
     val compiledRegex = remember(state.searchQuery, state.useRegex, state.caseSensitive) {
         if (!state.useRegex || state.searchQuery.isBlank()) {
@@ -103,6 +119,10 @@ fun LogcatScreen(viewModel: ZeroLogViewModel) {
         }
     }
 
+    val rawQuery = state.searchQuery.trim()
+    val isExcludeQuery = rawQuery.startsWith("-") && rawQuery.length > 1 && !state.useRegex
+    val highlightQuery = if (isExcludeQuery) "" else rawQuery
+
     val filtered = remember(
         state.entries,
         state.minLevel,
@@ -111,16 +131,17 @@ fun LogcatScreen(viewModel: ZeroLogViewModel) {
         state.caseSensitive,
         state.avcOnly,
         state.excludedTags,
+        state.pinnedIds,
+        state.pinnedOnly,
         state.selectedApp,
         compiledRegex,
     ) {
-        val rawQuery = state.searchQuery.trim()
-        val excludeTerm = rawQuery.startsWith("-") && rawQuery.length > 1 && !state.useRegex
-        val cleanQuery = if (excludeTerm) rawQuery.substring(1) else rawQuery
+        val cleanQuery = if (isExcludeQuery) rawQuery.substring(1) else rawQuery
         val ignoreCase = !state.caseSensitive
         val selectedApp = state.selectedApp
 
         state.entries.filter { entry ->
+            if (state.pinnedOnly && entry.id !in state.pinnedIds) return@filter false
             if (entry.level.rank < state.minLevel.rank) return@filter false
             if (entry.tag in state.excludedTags) return@filter false
             if (state.avcOnly) {
@@ -143,7 +164,7 @@ fun LogcatScreen(viewModel: ZeroLogViewModel) {
                         entry.pid.contains(cleanQuery, ignoreCase) ||
                         entry.uid.contains(cleanQuery, ignoreCase)
                 }
-                if (excludeTerm) {
+                if (isExcludeQuery) {
                     if (matches) return@filter false
                 } else {
                     if (!matches) return@filter false
@@ -153,11 +174,32 @@ fun LogcatScreen(viewModel: ZeroLogViewModel) {
         }
     }
 
+    // Indices of ERROR / FATAL rows inside `filtered` for 1-tap Next/Prev Error jumping
+    val errorIndices = remember(filtered) {
+        buildList {
+            filtered.forEachIndexed { index, entry ->
+                if (entry.level.rank >= LogLevel.ERROR.rank) add(index)
+            }
+        }
+    }
+
     val listState = rememberLazyListState()
     LaunchedEffect(filtered.size, state.autoScroll, state.isPaused) {
         if (state.autoScroll && !state.isPaused && filtered.isNotEmpty()) {
             listState.scrollToItem(filtered.lastIndex)
         }
+    }
+
+    fun jumpError(delta: Int) {
+        if (errorIndices.isEmpty()) return
+        viewModel.setAutoScroll(false)
+        val next = when {
+            errorCursor < 0 -> if (delta >= 0) 0 else errorIndices.lastIndex
+            else -> (errorCursor + delta + errorIndices.size) % errorIndices.size
+        }
+        errorCursor = next
+        val targetIndex = errorIndices[next]
+        scope.launch { listState.scrollToItem(targetIndex) }
     }
 
     Column(
@@ -184,7 +226,7 @@ fun LogcatScreen(viewModel: ZeroLogViewModel) {
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Text(
-                        text = "${filtered.size} / ${state.entries.size} lines",
+                        text = "${filtered.size} / ${state.entries.size}",
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -195,7 +237,7 @@ fun LogcatScreen(viewModel: ZeroLogViewModel) {
                             contentColor = serene.errRed,
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(4.dp),
                             ) {
@@ -217,10 +259,26 @@ fun LogcatScreen(viewModel: ZeroLogViewModel) {
             }
 
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                if (recStatus.isRecording) {
+                    CompactActionIcon(
+                        icon = Icons.Rounded.Flag,
+                        contentDescription = "Drop Marker",
+                        tint = serene.warnAmber,
+                        container = serene.warnAmber.copy(alpha = 0.20f),
+                        onClick = { viewModel.dropMarker("manual") },
+                    )
+                }
+                CompactActionIcon(
+                    icon = Icons.Rounded.PictureInPictureAlt,
+                    contentDescription = "Floating trigger pill",
+                    tint = if (overlayVisible) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    container = if (overlayVisible) serene.tonalActive else serene.card,
+                    onClick = { viewModel.toggleFloatingOverlay() },
+                )
                 CompactActionIcon(
                     icon = if (recStatus.isRecording) Icons.Rounded.Stop else Icons.Rounded.FiberManualRecord,
                     contentDescription = if (recStatus.isRecording) "Stop recording" else "Record logs",
-                    tint = if (recStatus.isRecording) serene.errRed else serene.errRed.copy(alpha = 0.85f),
+                    tint = serene.errRed,
                     container = if (recStatus.isRecording) serene.errRed.copy(alpha = 0.20f) else serene.card,
                     onClick = { viewModel.toggleBackgroundRecording() },
                 )
@@ -230,13 +288,6 @@ fun LogcatScreen(viewModel: ZeroLogViewModel) {
                     tint = if (state.isPaused) serene.okGreen else MaterialTheme.colorScheme.onSurface,
                     container = serene.card,
                     onClick = { viewModel.togglePause() },
-                )
-                CompactActionIcon(
-                    icon = Icons.Rounded.SaveAlt,
-                    contentDescription = "Save filtered log",
-                    tint = MaterialTheme.colorScheme.onSurface,
-                    container = serene.card,
-                    onClick = { viewModel.exportFilteredLogcat(filtered, shareAfter = false) },
                 )
                 CompactActionIcon(
                     icon = Icons.Rounded.Share,
@@ -255,9 +306,9 @@ fun LogcatScreen(viewModel: ZeroLogViewModel) {
             }
         }
 
-        Spacer(Modifier.height(10.dp))
+        Spacer(Modifier.height(8.dp))
 
-        // Search Bar with Regex / Case toggles
+        // Search Bar with Regex / Case toggles + Save
         Surface(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(16.dp),
@@ -324,9 +375,9 @@ fun LogcatScreen(viewModel: ZeroLogViewModel) {
             }
         }
 
-        Spacer(Modifier.height(8.dp))
+        Spacer(Modifier.height(7.dp))
 
-        // Buffers + Quick Presets Row
+        // Buffers + 1-Tap Diagnostic Presets Row
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -346,11 +397,20 @@ fun LogcatScreen(viewModel: ZeroLogViewModel) {
                     onClick = { viewModel.toggleBuffer(buf) },
                 )
             }
+            Spacer(Modifier.width(4.dp))
+            DiagnosticPresets.ALL.forEach { preset ->
+                FilterChipPill(
+                    label = preset.title,
+                    active = state.activePresetId == preset.id,
+                    activeColor = serene.infoBlue,
+                    onClick = { viewModel.applyDiagnosticPreset(preset) },
+                )
+            }
         }
 
         Spacer(Modifier.height(6.dp))
 
-        // Level Bar + App Filter + AVC + AutoScroll + Wrap
+        // Level Bar + Jump Error + Pinned + App + AVC + Tail + Wrap
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -375,12 +435,68 @@ fun LogcatScreen(viewModel: ZeroLogViewModel) {
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.Bold,
                         fontFamily = FontFamily.Monospace,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
                     )
                 }
             }
 
-            Spacer(Modifier.width(2.dp))
+            // Jump to Prev / Next Error (E/F) pill
+            if (errorIndices.isNotEmpty()) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = serene.errRed.copy(alpha = 0.16f),
+                    contentColor = serene.errRed,
+                    border = BorderStroke(1.dp, serene.errRed.copy(alpha = 0.4f)),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.KeyboardArrowUp,
+                            contentDescription = "Previous error",
+                            modifier = Modifier
+                                .size(18.dp)
+                                .clickable { jumpError(-1) },
+                        )
+                        val label = if (errorCursor in errorIndices.indices) {
+                            "${errorCursor + 1}/${errorIndices.size} E"
+                        } else {
+                            "${errorIndices.size} E"
+                        }
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        Icon(
+                            imageVector = Icons.Rounded.KeyboardArrowDown,
+                            contentDescription = "Next error",
+                            modifier = Modifier
+                                .size(18.dp)
+                                .clickable { jumpError(+1) },
+                        )
+                    }
+                }
+            }
+
+            if (state.pinnedIds.isNotEmpty()) {
+                FilterChipPill(
+                    label = "Pinned (${state.pinnedIds.size})",
+                    icon = Icons.Rounded.Bookmark,
+                    active = state.pinnedOnly,
+                    activeColor = serene.warnAmber,
+                    onClick = viewModel::togglePinnedOnly,
+                )
+                FilterChipPill(
+                    label = "Copy Pins",
+                    icon = Icons.Rounded.ContentCopy,
+                    active = false,
+                    onClick = viewModel::copyAllPinned,
+                )
+            }
 
             FilterChipPill(
                 label = "AVC",
@@ -412,6 +528,13 @@ fun LogcatScreen(viewModel: ZeroLogViewModel) {
                 icon = Icons.Rounded.ViewHeadline,
                 active = state.compactMode,
                 onClick = viewModel::toggleCompactMode,
+            )
+
+            FilterChipPill(
+                label = "Save",
+                icon = Icons.Rounded.SaveAlt,
+                active = false,
+                onClick = { viewModel.exportFilteredLogcat(filtered, shareAfter = false) },
             )
 
             if (state.excludedTags.isNotEmpty()) {
@@ -458,6 +581,11 @@ fun LogcatScreen(viewModel: ZeroLogViewModel) {
                             entry = entry,
                             compact = state.compactMode,
                             isDark = serene.isDark,
+                            isPinned = entry.id in state.pinnedIds,
+                            highlightQuery = highlightQuery,
+                            highlightRegex = compiledRegex,
+                            caseSensitive = state.caseSensitive,
+                            highlightBg = serene.warnAmber.copy(alpha = 0.28f),
                             onClick = { inspectedEntry = entry },
                         )
                     }
@@ -468,6 +596,7 @@ fun LogcatScreen(viewModel: ZeroLogViewModel) {
 
     // Line Inspector Bottom Sheet
     inspectedEntry?.let { entry ->
+        val isPinned = entry.id in state.pinnedIds
         ModalBottomSheet(
             onDismissRequest = { inspectedEntry = null },
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
@@ -503,6 +632,7 @@ fun LogcatScreen(viewModel: ZeroLogViewModel) {
                         color = MaterialTheme.colorScheme.onSurface,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
                     )
                 }
 
@@ -535,6 +665,13 @@ fun LogcatScreen(viewModel: ZeroLogViewModel) {
                         .horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
+                    SheetActionChip(
+                        label = if (isPinned) "Unpin" else "Pin ★",
+                        icon = if (isPinned) Icons.Rounded.Bookmark else Icons.Rounded.BookmarkBorder,
+                    ) {
+                        viewModel.togglePinEntry(entry.id)
+                        inspectedEntry = null
+                    }
                     SheetActionChip("Copy Raw", Icons.Rounded.ContentCopy) {
                         viewModel.copyText("log line", entry.raw)
                         inspectedEntry = null
@@ -578,10 +715,7 @@ fun LogcatScreen(viewModel: ZeroLogViewModel) {
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(
-                        text = "Filter by Running App",
-                        style = MaterialTheme.typography.titleMedium,
-                    )
+                    Text("Filter by Running App", style = MaterialTheme.typography.titleMedium)
                     if (state.selectedApp != null) {
                         TextButton(onClick = {
                             viewModel.setSelectedApp(null)
@@ -683,17 +817,63 @@ fun LogcatScreen(viewModel: ZeroLogViewModel) {
     }
 }
 
+private fun buildHighlightedText(
+    text: String,
+    query: String,
+    regex: Regex?,
+    caseSensitive: Boolean,
+    highlightBg: Color,
+): AnnotatedString {
+    if (query.isEmpty()) return AnnotatedString(text)
+    return buildAnnotatedString {
+        append(text)
+        val style = SpanStyle(background = highlightBg, fontWeight = FontWeight.Bold)
+        if (regex != null) {
+            runCatching {
+                regex.findAll(text).take(12).forEach { m ->
+                    if (!m.range.isEmpty()) {
+                        addStyle(style, m.range.first, m.range.last + 1)
+                    }
+                }
+            }
+        } else {
+            var start = 0
+            var hits = 0
+            while (hits < 12 && start < text.length) {
+                val idx = text.indexOf(query, startIndex = start, ignoreCase = !caseSensitive)
+                if (idx < 0) break
+                addStyle(style, idx, (idx + query.length).coerceAtMost(text.length))
+                start = idx + query.length
+                hits++
+            }
+        }
+    }
+}
+
 @Composable
 private fun LogcatRow(
     entry: LogEntry,
     compact: Boolean,
     isDark: Boolean,
+    isPinned: Boolean,
+    highlightQuery: String,
+    highlightRegex: Regex?,
+    caseSensitive: Boolean,
+    highlightBg: Color,
     onClick: () -> Unit,
 ) {
+    val serene = SereneTheme.palette
     val lvlColor = logLevelColor(entry.level, isDark)
+    val isMarker = entry.tag == "ZeroLogMarker"
+    val rowBg = when {
+        isMarker -> serene.warnAmber.copy(alpha = 0.14f)
+        isPinned -> serene.tonalActive.copy(alpha = 0.45f)
+        else -> Color.Transparent
+    }
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            .background(rowBg)
             .clickable(onClick = onClick)
             .padding(horizontal = 10.dp, vertical = if (compact) 2.dp else 5.dp),
     ) {
@@ -703,14 +883,20 @@ private fun LogcatRow(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 Text(
-                    text = entry.level.code.toString(),
-                    color = lvlColor,
+                    text = if (isPinned) "★" else entry.level.code.toString(),
+                    color = if (isPinned) serene.warnAmber else lvlColor,
                     fontSize = 11.sp,
                     fontWeight = FontWeight.Bold,
                     fontFamily = FontFamily.Monospace,
                 )
                 Text(
-                    text = "${entry.tag}: ${entry.message}",
+                    text = buildHighlightedText(
+                        "${entry.tag}: ${entry.message}",
+                        highlightQuery,
+                        highlightRegex,
+                        caseSensitive,
+                        highlightBg,
+                    ),
                     color = MaterialTheme.colorScheme.onSurface,
                     fontSize = 11.sp,
                     lineHeight = 14.sp,
@@ -740,9 +926,17 @@ private fun LogcatRow(
                         fontFamily = FontFamily.Monospace,
                     )
                 }
+                if (isPinned) {
+                    Icon(
+                        imageVector = Icons.Rounded.Bookmark,
+                        contentDescription = "Pinned",
+                        tint = serene.warnAmber,
+                        modifier = Modifier.size(13.dp),
+                    )
+                }
                 Text(
-                    text = entry.tag,
-                    color = lvlColor,
+                    text = buildHighlightedText(entry.tag, highlightQuery, highlightRegex, caseSensitive, highlightBg),
+                    color = if (isMarker) serene.warnAmber else lvlColor,
                     fontSize = 11.sp,
                     fontWeight = FontWeight.SemiBold,
                     fontFamily = FontFamily.Monospace,
@@ -761,7 +955,7 @@ private fun LogcatRow(
             }
             Spacer(Modifier.height(2.dp))
             Text(
-                text = entry.message,
+                text = buildHighlightedText(entry.message, highlightQuery, highlightRegex, caseSensitive, highlightBg),
                 color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.92f),
                 fontSize = 11.5.sp,
                 lineHeight = 15.5.sp,
@@ -832,7 +1026,7 @@ internal fun CompactActionIcon(
         color = container,
         contentColor = tint,
         modifier = Modifier
-            .size(36.dp)
+            .size(34.dp)
             .clip(RoundedCornerShape(12.dp))
             .clickable(onClick = onClick),
     ) {

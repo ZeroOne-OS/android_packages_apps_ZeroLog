@@ -29,6 +29,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Refresh
@@ -77,6 +78,7 @@ fun KernelScreen(viewModel: ZeroLogViewModel) {
     val serene = SereneTheme.palette
 
     var showInfoSheet by remember { mutableStateOf(false) }
+    var showAudit2AllowSheet by remember { mutableStateOf(false) }
 
     val filtered = remember(state.lines, state.filterMode, state.searchQuery) {
         val q = state.searchQuery.trim()
@@ -294,6 +296,13 @@ fun KernelScreen(viewModel: ZeroLogViewModel) {
                 activeColor = serene.okGreen,
                 onClick = { viewModel.toggleKernelLiveTail() },
             )
+            FilterChipPill(
+                label = "audit2allow (.te)",
+                icon = Icons.Rounded.Code,
+                active = false,
+                activeColor = serene.warnAmber,
+                onClick = { showAudit2AllowSheet = true },
+            )
         }
 
         Spacer(Modifier.height(8.dp))
@@ -338,6 +347,68 @@ fun KernelScreen(viewModel: ZeroLogViewModel) {
                         }
                     }
                 }
+            }
+        }
+    }
+
+    // SELinux audit2allow (.te) Generator Bottom Sheet
+    if (showAudit2AllowSheet) {
+        val result = remember(state.lines) { viewModel.buildAudit2Allow() }
+        ModalBottomSheet(
+            onDismissRequest = { showAudit2AllowSheet = false },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            containerColor = serene.card,
+            contentColor = MaterialTheme.colorScheme.onSurface,
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text("SELinux audit2allow", style = MaterialTheme.typography.titleLarge)
+                Text(
+                    text = "${result.totalDenialsParsed} avc: denied parsed → ${result.groups.sumOf { it.rules.size }} deduplicated .te rules",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SheetActionChip("Copy .te", Icons.Rounded.ContentCopy) {
+                        viewModel.copyText("audit2allow rules", result.formattedText)
+                    }
+                    SheetActionChip("Save .te", Icons.Rounded.SaveAlt) {
+                        viewModel.exportAudit2Allow(result.formattedText, shareAfter = false)
+                    }
+                    SheetActionChip("Share .te", Icons.Rounded.Share) {
+                        viewModel.exportAudit2Allow(result.formattedText, shareAfter = true)
+                    }
+                }
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(380.dp),
+                    shape = RoundedCornerShape(16.dp),
+                    color = serene.well,
+                    contentColor = MaterialTheme.colorScheme.onSurface,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .verticalScroll(rememberScrollState())
+                            .horizontalScroll(rememberScrollState())
+                            .padding(12.dp),
+                    ) {
+                        Text(
+                            text = result.formattedText,
+                            style = MaterialTheme.typography.bodySmall.copy(
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 11.5.sp,
+                                lineHeight = 17.sp,
+                            ),
+                        )
+                    }
+                }
+                Spacer(Modifier.height(16.dp))
             }
         }
     }

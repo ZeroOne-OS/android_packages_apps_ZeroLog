@@ -246,6 +246,21 @@ private fun AutomationPane(viewModel: ZeroLogViewModel) {
             }
         }
 
+        // Survives a hang or a sudden restart, unlike the buffer above
+        AutomationSwitchCard(
+            icon = Icons.Rounded.SaveAlt,
+            title = "Keep the Log Through a Crash",
+            subtitle = if (cfg.crashSafeEnabled && runtime.crashSafeBytes > 0) {
+                "Recording to the storage, ${SystemDiagnosticsRepository.formatFileSize(runtime.crashSafeBytes)} of at most 16 MB. " +
+                    "After a hang or sudden restart, a report shows up in Exports."
+            } else {
+                "Writes the log to the storage every second. After a hang or sudden restart, " +
+                    "a report shows up in Exports. Uses more battery, so turn it on only to catch a problem."
+            },
+            checked = cfg.crashSafeEnabled,
+            onCheckedChange = viewModel::setCrashSafeEnabled,
+        )
+
         // 2. Floating Mini Trigger Pill Card
         AutomationSwitchCard(
             icon = Icons.Rounded.PictureInPictureAlt,

@@ -53,6 +53,7 @@ data class AutomationRuntimeStatus(
     val running: Boolean = false,
     val blackboxBufferedLines: Int = 0,
     val blackboxWindowSec: Int = 120,
+    val crashSafeBytes: Long = 0,
     val activeTriggerLabel: String = "",
     val autoCapturesCount: Int = 0,
 )
@@ -61,6 +62,7 @@ data class AutomationRuntimeStatus(
  * Unified background automation engine for ZeroLog. Only runs when at least one trigger
  * or the Blackbox Rolling Buffer is enabled by the user:
  * - Blackbox / Dashcam rolling ring buffer (60s / 2m / 5m) with 1-tap instant dump
+ * - Recording to the storage that outlives a hang or sudden restart ([CrashSafeRecorder])
  * - Crash / ANR / Native Tombstone / Watchdog auto-capture watcher
  * - Voice Call / VoIP AudioManager mode trigger
  * - App-Launch foreground watcher trigger (TaskStackListener)
@@ -93,6 +95,19 @@ class ZeroLogAutomationService : Service() {
     private var thermalListener: PowerManager.OnThermalStatusChangedListener? = null
     private var powerReceiverRegistered = false
     private var taskListenerRegistered = false
+
+    private val crashSafe by lazy {
+        CrashSafeRecorder(this) { file -> postCaptureNotification("sudden_stop", file) }
+    }
+    private var shutdownReceiverRegistered = false
+
+    private val shutdownReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) = crashSafe.stop(discard = false)
+    }
+
+    private val restartStreamRunnable = Runnable {
+        if (config.anyBackgroundAutomationEnabled) reconcileWatchers()
+    }
 
     private val checkForegroundRunnable = Runnable { evaluateForegroundApp() }
 
@@ -169,7 +184,17 @@ class ZeroLogAutomationService : Service() {
         val cfg = config
 
         // 1. Shared logcat stream for Blackbox + Crash/ANR watcher + Power/Thermal rolling context
-        val needsRing = cfg.blackboxEnabled || cfg.crashWatcherEnabled || cfg.powerThermalTriggerEnabled
+        val needsRing = cfg.blackboxEnabled || cfg.crashSafeEnabled || cfg.crashWatcherEnabled ||
+            cfg.powerThermalTriggerEnabled
+        if (cfg.crashSafeEnabled) {
+            if (!shutdownReceiverRegistered) {
+                registerReceiver(shutdownReceiver, IntentFilter(Intent.ACTION_SHUTDOWN), RECEIVER_NOT_EXPORTED)
+                shutdownReceiverRegistered = true
+            }
+            crashSafe.start()
+        } else {
+            crashSafe.stop(discard = true)
+        }
         if (needsRing) {
             startSharedLogcatStream()
         } else {
@@ -288,6 +313,8 @@ class ZeroLogAutomationService : Service() {
                             ringLines.addLast(now to line)
                         }
 
+                        if (config.crashSafeEnabled) crashSafe.add(line)
+
                         if (config.crashWatcherEnabled && isCrashTriggerLine(line)) {
                             if (now - lastCrashDumpMs >= CRASH_COOLDOWN_MS) {
                                 lastCrashDumpMs = now
@@ -311,7 +338,8 @@ class ZeroLogAutomationService : Service() {
             } catch (t: Throwable) {
                 Log.w(TAG, "Shared automation logcat loop stopped", t)
             } finally {
-                streamRunning.set(false)
+                // Still wanted, so logcat itself ended: logd restarted, for example
+                if (streamRunning.getAndSet(false)) mainHandler.postDelayed(restartStreamRunnable, 3000L)
                 logcatProcess?.let { p ->
                     runCatching { p.destroy() }
                     runCatching {
@@ -488,12 +516,19 @@ class ZeroLogAutomationService : Service() {
             running = config.anyBackgroundAutomationEnabled,
             blackboxBufferedLines = count,
             blackboxWindowSec = config.blackboxWindowSec,
+            crashSafeBytes = crashSafe.storedBytes,
             activeTriggerLabel = activeLabel ?: _runtimeStatus.value.activeTriggerLabel,
         )
     }
 
     private fun teardownAll() {
+        mainHandler.removeCallbacks(restartStreamRunnable)
         stopSharedLogcatStream()
+        crashSafe.stop(discard = !ZeroLogPrefs.load(this).crashSafeEnabled)
+        if (shutdownReceiverRegistered) {
+            runCatching { unregisterReceiver(shutdownReceiver) }
+            shutdownReceiverRegistered = false
+        }
         val am = getSystemService(AudioManager::class.java)
         audioModeListener?.let { listener ->
             if (am != null) runCatching { am.removeOnModeChangedListener(listener) }
@@ -546,6 +581,7 @@ class ZeroLogAutomationService : Service() {
         val cfg = config
         val activeModes = buildList {
             if (cfg.blackboxEnabled) add("Blackbox ${cfg.blackboxWindowSec}s")
+            if (cfg.crashSafeEnabled) add("Log on Storage")
             if (cfg.crashWatcherEnabled) add("Crash Watcher")
             if (cfg.callTriggerEnabled) add("Voice Call")
             if (cfg.appTriggerEnabled && cfg.appTriggerPackages.isNotEmpty()) {
@@ -620,6 +656,7 @@ class ZeroLogAutomationService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
         val title = when {
+            reason == "sudden_stop" -> "The phone stopped suddenly. The log was kept"
             reason.startsWith("crash") -> "Crash auto-captured"
             reason.startsWith("blackbox") -> "Blackbox rolling log saved"
             reason.startsWith("thermal") -> "Thermal spike log captured"

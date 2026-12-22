@@ -575,6 +575,8 @@ class ZeroLogViewModel(application: Application) : AndroidViewModel(application)
 
     fun setBlackboxWindowSec(seconds: Int) = updateAutomation { it.copy(blackboxWindowSec = seconds) }
 
+    fun setCrashSafeEnabled(enabled: Boolean) = updateAutomation { it.copy(crashSafeEnabled = enabled) }
+
     fun setCrashWatcherEnabled(enabled: Boolean) = updateAutomation { it.copy(crashWatcherEnabled = enabled) }
 
     fun setCallTriggerEnabled(enabled: Boolean) = updateAutomation { it.copy(callTriggerEnabled = enabled) }

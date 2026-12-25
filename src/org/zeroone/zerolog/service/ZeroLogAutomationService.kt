@@ -454,9 +454,9 @@ class ZeroLogAutomationService : Service() {
                     snapshotLines.joinToString("\n")
                 } else if (fallbackTailIfCold) {
                     runBlocking {
-                        SystemDiagnosticsRepository.dumpLogcatOnce(
+                        SystemDiagnosticsRepository.dumpLogcatSince(
                             setOf(LogBuffer.MAIN, LogBuffer.SYSTEM, LogBuffer.KERNEL, LogBuffer.RADIO, LogBuffer.CRASH),
-                            tailLines = 6000,
+                            sinceMs = cutoff,
                         )
                     }
                 } else {

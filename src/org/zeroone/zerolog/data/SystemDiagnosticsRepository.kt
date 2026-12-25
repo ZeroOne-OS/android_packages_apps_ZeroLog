@@ -120,6 +120,22 @@ object SystemDiagnosticsRepository {
             runCommandCapture(args, timeoutSec = 8, maxBytes = 6 * 1024 * 1024)
         }
 
+    /**
+     * Everything logged since [sinceMs], as far back as logd still has it. A line count cannot
+     * promise a time: one chatty tag can write thousands of lines in a second and push the crash
+     * from a few seconds earlier out of the capture.
+     */
+    suspend fun dumpLogcatSince(buffers: Set<LogBuffer>, sinceMs: Long): String =
+        withContext(Dispatchers.IO) {
+            val since = SimpleDateFormat("MM-dd HH:mm:ss.SSS", Locale.US).format(Date(sinceMs))
+            val args = mutableListOf("/system/bin/logcat", "-d", "-t", since, "-v", "threadtime,uid")
+            buffers.forEach { buf ->
+                args.add("-b")
+                args.add(buf.cliName)
+            }
+            runCommandCapture(args, timeoutSec = 12, maxBytes = 16 * 1024 * 1024)
+        }
+
     suspend fun loadDmesgSnapshot(): Pair<List<KernelLogLine>, String> = withContext(Dispatchers.IO) {
         val daemonRaw = ZeroLogDaemonClient.readDmesgFull()
         val (rawText, sourceLabel) = if (!daemonRaw.isNullOrBlank()) {

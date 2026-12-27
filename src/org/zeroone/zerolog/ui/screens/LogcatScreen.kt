@@ -54,11 +54,9 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -85,6 +83,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.launch
 import org.zeroone.support.expressive.ZeroOneBarButton
 import org.zeroone.support.expressive.ZeroOneRow
+import org.zeroone.support.expressive.ZeroOneSheet
 import org.zeroone.support.expressive.ZeroOneTopBar
 import org.zeroone.zerolog.data.DiagnosticPresets
 import org.zeroone.zerolog.data.LogBuffer
@@ -517,9 +516,8 @@ fun LogcatScreen(viewModel: ZeroLogViewModel, onBack: () -> Unit) {
     // Line Inspector Bottom Sheet
     inspectedEntry?.let { entry ->
         val isPinned = entry.id in state.pinnedIds
-        ModalBottomSheet(
+        ZeroOneSheet(
             onDismissRequest = { inspectedEntry = null },
-            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
             containerColor = serene.card,
             contentColor = MaterialTheme.colorScheme.onSurface,
         ) {
@@ -619,9 +617,8 @@ fun LogcatScreen(viewModel: ZeroLogViewModel, onBack: () -> Unit) {
     // Running App PID Filter Bottom Sheet
     if (showAppPicker) {
         var appQuery by remember { mutableStateOf("") }
-        ModalBottomSheet(
+        ZeroOneSheet(
             onDismissRequest = { showAppPicker = false },
-            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
             containerColor = serene.card,
             contentColor = MaterialTheme.colorScheme.onSurface,
         ) {

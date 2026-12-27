@@ -24,10 +24,8 @@ import androidx.compose.material.icons.rounded.SaveAlt
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
@@ -35,6 +33,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import org.zeroone.support.expressive.ZeroOneSheet
 import org.zeroone.zerolog.data.DropboxRecord
 import org.zeroone.zerolog.data.SystemDiagnosticsRepository
 import org.zeroone.zerolog.ui.ZeroLogViewModel
@@ -45,9 +44,8 @@ import org.zeroone.zerolog.ui.theme.SereneTheme
 @Composable
 internal fun CrashRecordSheet(viewModel: ZeroLogViewModel, rec: DropboxRecord, onDismiss: () -> Unit) {
     val serene = SereneTheme.palette
-    ModalBottomSheet(
+    ZeroOneSheet(
         onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = serene.card,
         contentColor = MaterialTheme.colorScheme.onSurface,
     ) {

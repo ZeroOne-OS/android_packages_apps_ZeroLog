@@ -41,10 +41,8 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -63,6 +61,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import org.zeroone.support.expressive.ZeroOneBarButton
+import org.zeroone.support.expressive.ZeroOneSheet
 import org.zeroone.support.expressive.ZeroOneTopBar
 import org.zeroone.zerolog.data.KernelLogLine
 import org.zeroone.zerolog.data.SystemDiagnosticsRepository
@@ -260,9 +259,8 @@ internal fun AuditRulesSheet(viewModel: ZeroLogViewModel, onDismiss: () -> Unit)
     val state by viewModel.kernel.collectAsStateWithLifecycle()
     val serene = SereneTheme.palette
     val result = remember(state.lines) { viewModel.buildAudit2Allow() }
-    ModalBottomSheet(
+    ZeroOneSheet(
         onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = serene.card,
         contentColor = MaterialTheme.colorScheme.onSurface,
     ) {
@@ -326,9 +324,8 @@ internal fun KernelInfoSheet(viewModel: ZeroLogViewModel, onDismiss: () -> Unit)
     val state by viewModel.kernel.collectAsStateWithLifecycle()
     val serene = SereneTheme.palette
     var modQuery by remember { mutableStateOf("") }
-    ModalBottomSheet(
+    ZeroOneSheet(
         onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = serene.card,
         contentColor = MaterialTheme.colorScheme.onSurface,
     ) {

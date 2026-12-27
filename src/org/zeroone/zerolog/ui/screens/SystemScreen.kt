@@ -41,10 +41,8 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -60,6 +58,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import org.zeroone.support.expressive.ZeroOneSheet
 import org.zeroone.support.expressive.ZeroOneTopBar
 import org.zeroone.zerolog.data.SystemDiagnosticsRepository
 import org.zeroone.zerolog.ui.ZeroLogViewModel
@@ -73,9 +72,8 @@ internal fun WatchedAppsSheet(viewModel: ZeroLogViewModel, onDismiss: () -> Unit
     val sysState by viewModel.system.collectAsStateWithLifecycle()
     val serene = SereneTheme.palette
     var query by remember { mutableStateOf("") }
-    ModalBottomSheet(
+    ZeroOneSheet(
         onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = serene.card,
         contentColor = MaterialTheme.colorScheme.onSurface,
     ) {
